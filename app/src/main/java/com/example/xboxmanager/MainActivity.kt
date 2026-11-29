@@ -99,7 +99,7 @@ val files = ftp.listFiles()
                             }
                         }
                         ftp.changeWorkingDirectory(targetDir)
-val remote = name else "$targetDir/$name"
+val remote = name
                         ftp.copyStreamListener = object : CopyStreamAdapter() {
                             override fun bytesTransferred(total: Long, chunk: Int, streamSize: Long) {
                                 status = "Sending ${index + 1}/${uris.size}: $name\n${mb(total)} / ${mb(size)}"
