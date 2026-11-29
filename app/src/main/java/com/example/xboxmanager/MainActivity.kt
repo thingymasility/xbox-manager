@@ -43,7 +43,11 @@ class MainActivity : ComponentActivity() {
         fun load(newPath: String) {
             thread {
                 try {
-                    val files = ftp.listFiles(newPath)
+                    if (!ftp.changeWorkingDirectory(newPath)) {
+    status = "Can't open $newPath"
+    return@thread
+}
+val files = ftp.listFiles()
                     entries = files
                         .filter { it.name != "." && it.name != ".." }
                         .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
