@@ -16,18 +16,33 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
+import org.apache.commons.net.ftp.FTPFile
 import org.apache.commons.net.io.CopyStreamAdapter
 import java.io.File
 import kotlin.concurrent.thread
 
+data class CatalogItem(
+    val name: String,
+    val desc: String,
+    val type: String,
+    val url: String,
+    val sha256: String
+)
+
 class MainActivity : ComponentActivity() {
     private val ftp = FTPClient()
+    private val types = listOf("ISO", "GOD", "XEX", "Homebrew")
+    private val ROOT = "/storage/emulated/0"
+    private val hexId = Regex("[0-9A-Fa-f]{8}")
+    private val prefs by lazy { getSharedPreferences("xm", MODE_PRIVATE) }
 
     private var ip by mutableStateOf("192.168.1.110")
     private var user by mutableStateOf("xbox")
@@ -37,9 +52,33 @@ class MainActivity : ComponentActivity() {
     private var busy by mutableStateOf(false)
     private var connected by mutableStateOf(false)
     private var entries by mutableStateOf(listOf<Pair<String, Boolean>>())
-    private var pickingIso by mutableStateOf(false)
-    private var localDir by mutableStateOf(File("/storage/emulated/0"))
+    private var names by mutableStateOf(mapOf<String, String>())
+
+    private var pickMode by mutableStateOf("")
+    private var localDir by mutableStateOf(File(ROOT))
     private var localEntries by mutableStateOf(listOf<File>())
+
+    private var showNew by mutableStateOf(false)
+    private var newName by mutableStateOf("")
+    private var newContent by mutableStateOf("")
+
+    private var showSearch by mutableStateOf(false)
+    private var searchText by mutableStateOf("")
+    private var searchResults by mutableStateOf(listOf<String>())
+    private var searching by mutableStateOf(false)
+    private var cancelSearch = false
+
+    private var catalog by mutableStateOf(listOf<CatalogItem>())
+    private var showCatalog by mutableStateOf(false)
+    private var showAdd by mutableStateOf(false)
+    private var showImport by mutableStateOf(false)
+    private var query by mutableStateOf("")
+    private var importUrl by mutableStateOf("")
+    private var addName by mutableStateOf("")
+    private var addDesc by mutableStateOf("")
+    private var addUrl by mutableStateOf("")
+    private var addSha by mutableStateOf("")
+    private var addType by mutableStateOf("ISO")
 
     private var doneBytes = 0L
     private var allBytes = 0L
@@ -47,12 +86,79 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        prefs.getString("catalog", null)?.let {
+            try { catalog = parseCatalog(it) } catch (e: Exception) { }
+        }
+        prefs.getString("titles", null)?.let {
+            try {
+                val o = org.json.JSONObject(it)
+                val m = mutableMapOf<String, String>()
+                o.keys().forEach { k -> m[k] = o.getString(k) }
+                names = m
+            } catch (e: Exception) { }
+        }
         setContent { MaterialTheme { Screen() } }
     }
 
     private fun mb(bytes: Long) = "%.1f MB".format(bytes / 1048576.0)
-
     private fun join(dir: String, name: String) = if (dir == "/") "/$name" else "$dir/$name"
+    private fun workRoot(): File = getExternalFilesDir(null) ?: filesDir
+    private fun fileNameFromUrl(url: String) =
+        java.net.URLDecoder.decode(url.substringBefore('?').substringAfterLast('/'), "UTF-8")
+            .ifBlank { "download.bin" }
+
+    // ---------- storage ----------
+
+    private fun parseCatalog(text: String): List<CatalogItem> {
+        val arr = org.json.JSONArray(text)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            CatalogItem(
+                o.getString("name"),
+                o.optString("description"),
+                o.optString("type", "Homebrew"),
+                o.getString("url"),
+                o.optString("sha256").lowercase()
+            )
+        }
+    }
+
+    private fun saveCatalog() {
+        val arr = org.json.JSONArray()
+        catalog.forEach {
+            arr.put(
+                org.json.JSONObject()
+                    .put("name", it.name)
+                    .put("description", it.desc)
+                    .put("type", it.type)
+                    .put("url", it.url)
+                    .put("sha256", it.sha256)
+            )
+        }
+        prefs.edit().putString("catalog", arr.toString()).apply()
+    }
+
+    private fun saveNames() {
+        val o = org.json.JSONObject()
+        names.forEach { (k, v) -> o.put(k, v) }
+        prefs.edit().putString("titles", o.toString()).apply()
+    }
+
+    private fun importCatalog(url: String) {
+        thread {
+            try {
+                status = "Importing..."
+                val items = parseCatalog(java.net.URL(url.trim()).readText())
+                catalog = catalog + items.filter { n -> catalog.none { it.url == n.url } }
+                saveCatalog()
+                status = "Imported ${items.size} items"
+            } catch (e: Exception) {
+                status = "Import error: ${e.message}"
+            }
+        }
+    }
+
+    // ---------- FTP basics ----------
 
     private fun doConnect(): Boolean {
         try {
@@ -83,7 +189,7 @@ class MainActivity : ComponentActivity() {
         thread { if (doConnect()) load("/") }
     }
 
-    private fun load(newPath: String) {
+    private fun load(newPath: String, keep: Boolean = false) {
         thread {
             try {
                 if (!ftp.changeWorkingDirectory(newPath)) {
@@ -96,11 +202,16 @@ class MainActivity : ComponentActivity() {
                     .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
                     .map { Pair(it.name, it.isDirectory) }
                 path = newPath
-                status = "Connected: $newPath"
+                if (!keep) status = "Connected: $newPath"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
         }
+    }
+
+    private fun ls(dir: String): List<FTPFile> {
+        if (!ftp.changeWorkingDirectory(dir)) return emptyList()
+        return ftp.listFiles().filter { it.name != "." && it.name != ".." }
     }
 
     private fun upload(uris: List<Uri>) {
@@ -145,35 +256,8 @@ class MainActivity : ComponentActivity() {
             } finally {
                 busy = false
             }
-            load(targetDir)
+            load(targetDir, keep = true)
         }
-    }
-
-    // ---------- ISO conversion ----------
-
-    private fun hasAllFilesAccess() =
-        Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
-
-    private fun startPicking() {
-        if (!hasAllFilesAccess()) {
-            status = "Turn on 'All files access' for this app, then come back and tap Convert ISO again"
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
-            return
-        }
-        openLocal(File("/storage/emulated/0"))
-        pickingIso = true
-    }
-
-    private fun openLocal(dir: File) {
-        localDir = dir
-        localEntries = dir.listFiles().orEmpty()
-            .filter { it.isDirectory || it.name.lowercase().endsWith(".iso") }
-            .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
     }
 
     private fun sendTree(dir: File, remote: String, label: String): Boolean {
@@ -200,70 +284,393 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun convertAndSend(iso: File) {
+    private fun sendToConsole(dir: File, target: String, label: String): Boolean {
+        status = "Reconnecting to console..."
+        if (!doConnect()) return false
+        if (!ftp.changeWorkingDirectory(target)) {
+            status = "Can't open $target on the console"
+            return false
+        }
+        allBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        doneBytes = 0L
+        val ok = sendTree(dir, target, label)
+        ftp.copyStreamListener = null
+        return ok
+    }
+
+    // ---------- upload a whole folder ----------
+
+    private fun sendFolder(dir: File) {
         if (busy) return
         busy = true
         val target = path
         thread {
-            val outDir = File(getExternalFilesDir(null) ?: filesDir, "god_tmp")
             try {
-                outDir.deleteRecursively()
-                outDir.mkdirs()
-
-                val exe = File(applicationInfo.nativeLibraryDir, "libiso2god.so")
-                status = "Converting ${iso.name}..."
-                val pb = ProcessBuilder(exe.absolutePath, iso.absolutePath, outDir.absolutePath)
-                pb.redirectErrorStream(true)
-                val proc = pb.start()
-
-                val sb = StringBuilder()
-                var lastLine = ""
-                val reader = proc.inputStream.bufferedReader()
-                while (true) {
-                    val c = reader.read()
-                    if (c < 0) break
-                    if (c == '\n'.code || c == '\r'.code) {
-                        val line = sb.toString().trim()
-                        if (line.isNotEmpty()) {
-                            lastLine = line
-                            status = "Converting ${iso.name}\n$line"
-                        }
-                        sb.setLength(0)
-                    } else {
-                        sb.append(c.toChar())
-                    }
-                }
-                val code = proc.waitFor()
-                if (code != 0) {
-                    status = "Conversion failed (code $code)\n$lastLine"
-                    return@thread
-                }
-
                 status = "Reconnecting to console..."
                 if (!doConnect()) return@thread
                 if (!ftp.changeWorkingDirectory(target)) {
                     status = "Can't open $target on the console"
                     return@thread
                 }
-
-                allBytes = outDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                ftp.makeDirectory(dir.name)
+                allBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 doneBytes = 0L
-                val ok = sendTree(outDir, target, "Sending ${iso.name}")
+                val ok = sendTree(dir, join(target, dir.name), "Sending folder ${dir.name}")
                 ftp.copyStreamListener = null
-                if (!ok) return@thread
-
-                outDir.deleteRecursively()
-                status = "Done! ${iso.name} sent to $target"
+                if (ok) status = "Done! Folder ${dir.name} sent to $target"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             } finally {
                 busy = false
             }
-            load(target)
+            load(target, keep = true)
+        }
+    }
+
+    // ---------- title names ----------
+
+    private fun decodeName(b: ByteArray, off: Int, len: Int): String {
+        val utf16 = b[off].toInt() == 0 && b[off + 1].toInt() != 0
+        val s = if (utf16) String(b, off, len, Charsets.UTF_16BE) else String(b, off, len, Charsets.UTF_8)
+        return s.substringBefore('\u0000').trim()
+    }
+
+    private fun readHeaderName(dir: String, file: String): String? {
+        var result: String? = null
+        try {
+            if (!ftp.changeWorkingDirectory(dir)) return null
+            val s = ftp.retrieveFileStream(file) ?: return null
+            val buf = ByteArray(0x1711)
+            var got = 0
+            while (got < buf.size) {
+                val n = s.read(buf, got, buf.size - got)
+                if (n < 0) break
+                got += n
+            }
+            s.close()
+            if (got >= buf.size) {
+                val magic = String(buf, 0, 4, Charsets.ISO_8859_1)
+                if (magic == "LIVE" || magic == "PIRS" || magic == "CON ") {
+                    val t = decodeName(buf, 0x1691, 0x80)
+                    result = if (t.isNotBlank()) t else decodeName(buf, 0x411, 0x80)
+                }
+            }
+        } catch (e: Exception) { }
+        doConnect()
+        return result
+    }
+
+    private fun readTitleName(titleDir: String): String? {
+        val top = ls(titleDir)
+        val candidates = mutableListOf<Pair<String, String>>()
+        top.firstOrNull { !it.isDirectory }?.let { candidates.add(titleDir to it.name) }
+        for (sub in top.filter { it.isDirectory }.take(4)) {
+            val d = join(titleDir, sub.name)
+            val f = ls(d).firstOrNull { !it.isDirectory }
+            if (f != null) candidates.add(d to f.name)
+        }
+        for ((dir, file) in candidates) {
+            val n = readHeaderName(dir, file)
+            if (!n.isNullOrBlank()) return n
+        }
+        return null
+    }
+
+    private fun resolveNames() {
+        if (busy) return
+        val here = path
+        val todo = entries
+            .filter { it.second && hexId.matches(it.first) && !names.containsKey(it.first.uppercase()) }
+            .map { it.first }
+        if (todo.isEmpty()) {
+            status = "No unnamed title-ID folders here"
+            return
+        }
+        busy = true
+        thread {
+            try {
+                var found = 0
+                todo.forEachIndexed { i, folder ->
+                    status = "Reading names ${i + 1}/${todo.size}..."
+                    val n = try { readTitleName(join(here, folder)) } catch (e: Exception) { null }
+                    if (!n.isNullOrBlank()) {
+                        names = names + (folder.uppercase() to n)
+                        found++
+                    }
+                }
+                saveNames()
+                status = "Names found: $found of ${todo.size}"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                busy = false
+            }
+            load(here, keep = true)
+        }
+    }
+
+    // ---------- create folder / file ----------
+
+    private fun createFolder(name: String) {
+        if (busy || name.isBlank()) return
+        busy = true
+        val t = path
+        thread {
+            try {
+                ftp.changeWorkingDirectory(t)
+                status = if (ftp.makeDirectory(name.trim())) "Folder created: ${name.trim()}"
+                else "Failed: ${ftp.replyString.trim()}"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                busy = false
+            }
+            load(t, keep = true)
+        }
+    }
+
+    private fun createFile(name: String, content: String) {
+        if (busy || name.isBlank()) return
+        busy = true
+        val t = path
+        thread {
+            try {
+                ftp.changeWorkingDirectory(t)
+                val ok = ftp.storeFile(name.trim(), content.byteInputStream())
+                status = if (ok) "File created: ${name.trim()}" else "Failed: ${ftp.replyString.trim()}"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                busy = false
+            }
+            load(t, keep = true)
+        }
+    }
+
+    // ---------- search ----------
+
+    private fun searchFiles(term: String) {
+        if (busy || term.isBlank()) return
+        busy = true
+        searching = true
+        cancelSearch = false
+        searchResults = emptyList()
+        val root = path
+        thread {
+            val found = mutableListOf<String>()
+            fun walk(dir: String, depth: Int) {
+                if (cancelSearch || found.size >= 200 || depth > 6) return
+                val list = ls(dir)
+                status = "Searching... ${found.size} found\n$dir"
+                val subs = mutableListOf<String>()
+                for (f in list) {
+                    val p = join(dir, f.name)
+                    val titleMatch = f.isDirectory &&
+                        (names[f.name.uppercase()]?.contains(term, true) == true)
+                    if (f.name.contains(term, true) || titleMatch) {
+                        found.add(if (f.isDirectory) "$p/" else p)
+                    }
+                    if (f.isDirectory) subs.add(p)
+                }
+                searchResults = found.toList()
+                for (s in subs) walk(s, depth + 1)
+            }
+            try {
+                walk(root, 0)
+                status = if (cancelSearch) "Search stopped: ${found.size} found"
+                else "Search done: ${found.size} found"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                searching = false
+                busy = false
+            }
+        }
+    }
+
+    private fun openResult(p: String) {
+        val dir = if (p.endsWith("/")) p.trimEnd('/') else p.substringBeforeLast('/').ifEmpty { "/" }
+        load(dir)
+    }
+
+    // ---------- ISO conversion ----------
+
+    private fun hasAllFilesAccess() =
+        Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+
+    private fun startPicking(mode: String) {
+        if (!hasAllFilesAccess()) {
+            status = "Turn on 'All files access' for this app, then come back and try again"
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+        pickMode = mode
+        openLocal(File(ROOT))
+    }
+
+    private fun openLocal(dir: File) {
+        localDir = dir
+        localEntries = dir.listFiles().orEmpty()
+            .filter {
+                it.isDirectory || (pickMode == "iso" && it.name.lowercase().endsWith(".iso"))
+            }
+            .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+    }
+
+        private fun convertIso(iso: File, outDir: File): Boolean {
+        val exe = File(applicationInfo.nativeLibraryDir, "libiso2god.so")
+        status = "Converting ${iso.name}..."
+        val pb = ProcessBuilder(exe.absolutePath, iso.absolutePath, outDir.absolutePath)
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val sb = StringBuilder()
+        var lastLine = ""
+        val reader = proc.inputStream.bufferedReader()
+        while (true) {
+            val c = reader.read()
+            if (c < 0) break
+            if (c == '\n'.code || c == '\r'.code) {
+                val line = sb.toString().trim()
+                if (line.isNotEmpty()) {
+                    lastLine = line
+                    status = "Converting ${iso.name}\n$line"
+                }
+                sb.setLength(0)
+            } else {
+                sb.append(c.toChar())
+            }
+        }
+        val code = proc.waitFor()
+        if (code != 0) {
+            status = "Conversion failed (code $code)\n$lastLine"
+            return false
+        }
+        return true
+    }
+
+    private fun convertAndSend(iso: File) {
+        if (busy) return
+        busy = true
+        val target = path
+        thread {
+            val outDir = File(workRoot(), "god_tmp")
+            try {
+                outDir.deleteRecursively()
+                outDir.mkdirs()
+                if (!convertIso(iso, outDir)) return@thread
+                if (!sendToConsole(outDir, target, "Sending ${iso.name}")) return@thread
+                status = "Done! ${iso.name} sent to $target"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                outDir.deleteRecursively()
+                busy = false
+            }
+            load(target, keep = true)
+        }
+    }
+
+    // ---------- catalog download ----------
+
+    private fun downloadFile(url: String, dest: File, sha256: String): Boolean {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 10000
+        conn.readTimeout = 30000
+        if (conn.responseCode !in 200..299) {
+            status = "Link error: HTTP ${conn.responseCode}"
+            return false
+        }
+        val total = conn.contentLengthLong
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        var got = 0L
+        conn.inputStream.use { input ->
+            dest.outputStream().use { out ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    md.update(buf, 0, n)
+                    got += n
+                    status = "Downloading ${dest.name}\n${mb(got)} / ${if (total > 0) mb(total) else "?"}"
+                }
+            }
+        }
+        val hash = md.digest().joinToString("") { "%02x".format(it) }
+        if (sha256.isNotBlank() && hash != sha256.lowercase()) {
+            status = "Hash mismatch, file refused"
+            return false
+        }
+        return true
+    }
+
+    private fun unzip(zip: File, outDir: File) {
+        val base = outDir.canonicalPath + File.separator
+        java.util.zip.ZipInputStream(zip.inputStream()).use { zin ->
+            while (true) {
+                val e = zin.nextEntry ?: break
+                val f = File(outDir, e.name)
+                if (!f.canonicalPath.startsWith(base)) continue
+                if (e.isDirectory) {
+                    f.mkdirs()
+                } else {
+                    f.parentFile?.mkdirs()
+                    f.outputStream().use { zin.copyTo(it) }
+                }
+            }
+        }
+    }
+
+    private fun fetchItem(item: CatalogItem) {
+        if (busy) return
+        busy = true
+        val target = path
+        thread {
+            val work = File(workRoot(), "dl_tmp")
+            try {
+                work.deleteRecursively()
+                work.mkdirs()
+                val file = File(work, fileNameFromUrl(item.url))
+                if (!downloadFile(item.url, file, item.sha256)) return@thread
+                val send = File(work, "send")
+                send.mkdirs()
+                if (item.type == "ISO") {
+                    if (!convertIso(file, send)) return@thread
+                    file.delete()
+                } else if (file.name.lowercase().endsWith(".zip")) {
+                    status = "Unzipping ${file.name}..."
+                    unzip(file, send)
+                    file.delete()
+                } else {
+                    file.renameTo(File(send, file.name))
+                }
+                if (!sendToConsole(send, target, "Sending ${item.name}")) return@thread
+                status = "Done! ${item.name} sent to $target"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                work.deleteRecursively()
+                busy = false
+            }
+            load(target, keep = true)
         }
     }
 
     // ---------- UI ----------
+
+    @Composable
+    fun Btn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+        Button(
+            enabled = enabled,
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) { Text(text) }
+    }
 
     @Composable
     fun Screen() {
@@ -272,15 +679,25 @@ class MainActivity : ComponentActivity() {
         ) { uris -> upload(uris) }
 
         Column(Modifier.systemBarsPadding().padding(16.dp)) {
-            if (pickingIso) {
-                Text("Choose an ISO", style = MaterialTheme.typography.titleMedium)
-                Text("It will be sent to console folder: $path")
+            if (pickMode != "") {
+                Text(
+                    if (pickMode == "iso") "Choose an ISO" else "Choose a folder to upload",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text("Destination on console: $path")
                 Text(localDir.absolutePath, Modifier.padding(vertical = 4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { pickingIso = false }) { Text("Cancel") }
-                    if (localDir.absolutePath != "/storage/emulated/0") {
+                    TextButton(onClick = { pickMode = "" }) { Text("Cancel") }
+                    if (localDir.absolutePath != ROOT) {
                         TextButton(onClick = { localDir.parentFile?.let { openLocal(it) } }) {
                             Text("⬆ Up")
+                        }
+                    }
+                    if (pickMode == "folder" && localDir.absolutePath != ROOT) {
+                        Btn("Send this folder") {
+                            val d = localDir
+                            pickMode = ""
+                            sendFolder(d)
                         }
                     }
                 }
@@ -294,7 +711,7 @@ class MainActivity : ComponentActivity() {
                                     if (f.isDirectory) {
                                         openLocal(f)
                                     } else {
-                                        pickingIso = false
+                                        pickMode = ""
                                         convertAndSend(f)
                                     }
                                 }
@@ -309,14 +726,21 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = { connect() }) { Text("Connect") }
-                    Button(enabled = !busy && connected, onClick = { picker.launch(arrayOf("*/*")) }) {
-                        Text("Upload here")
-                    }
-                    Button(enabled = !busy && connected, onClick = { startPicking() }) {
-                        Text("Convert ISO")
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Btn("Connect", !busy) { connect() }
+                    Btn("Upload file", !busy && connected) { picker.launch(arrayOf("*/*")) }
+                    Btn("Upload folder", !busy && connected) { startPicking("folder") }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Btn("Convert ISO", !busy && connected) { startPicking("iso") }
+                    Btn("Catalog", !busy && connected) { showCatalog = true }
+                    Btn("Names", !busy && connected) { resolveNames() }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Btn("New", !busy && connected) { showNew = true }
+                    Btn("Search", !busy && connected) { showSearch = true }
                 }
                 Text(status, Modifier.padding(vertical = 8.dp))
                 if (path != "/") {
@@ -326,8 +750,9 @@ class MainActivity : ComponentActivity() {
                 }
                 LazyColumn {
                     items(entries) { (name, isDir) ->
+                        val title = if (isDir) names[name.uppercase()] else null
                         Text(
-                            (if (isDir) "📁 " else "📄 ") + name,
+                            (if (isDir) "📁 " else "📄 ") + name + (if (title != null) "  —  $title" else ""),
                             Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = isDir && !busy) { load(join(path, name)) }
@@ -336,6 +761,173 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+
+        if (showNew) {
+            AlertDialog(
+                onDismissRequest = { showNew = false },
+                title = { Text("Create in $path") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        OutlinedTextField(newName, { newName = it }, label = { Text("Name") })
+                        OutlinedTextField(
+                            newContent, { newContent = it },
+                            label = { Text("File text (optional)") }
+                        )
+                        Row {
+                            TextButton(onClick = {
+                                showNew = false
+                                createFolder(newName)
+                                newName = ""; newContent = ""
+                            }) { Text("Create folder") }
+                            TextButton(onClick = {
+                                showNew = false
+                                createFile(newName, newContent)
+                                newName = ""; newContent = ""
+                            }) { Text("Create file") }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showNew = false }) { Text("Close") } }
+            )
+        }
+
+        if (showSearch) {
+            AlertDialog(
+                onDismissRequest = { cancelSearch = true; showSearch = false },
+                title = { Text("Search in $path") },
+                text = {
+                    Column {
+                        OutlinedTextField(searchText, { searchText = it }, label = { Text("Name contains") })
+                        Row {
+                            TextButton(enabled = !busy, onClick = { searchFiles(searchText) }) { Text("Search") }
+                            TextButton(enabled = searching, onClick = { cancelSearch = true }) { Text("Stop") }
+                        }
+                        Text(status, style = MaterialTheme.typography.bodySmall)
+                        LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                            items(searchResults) { p ->
+                                Text(
+                                    (if (p.endsWith("/")) "📁 " else "📄 ") + p,
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !searching) {
+                                            showSearch = false
+                                            openResult(p)
+                                        }
+                                        .padding(vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { cancelSearch = true; showSearch = false }) { Text("Close") }
+                }
+            )
+        }
+
+        if (showCatalog) {
+            AlertDialog(
+                onDismissRequest = { showCatalog = false },
+                title = { Text("My catalog") },
+                text = {
+                    Column {
+                        Text("Sends to: $path", style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(onClick = { showAdd = true }) { Text("+ Add") }
+                            TextButton(onClick = { showImport = true }) { Text("Import") }
+                        }
+                        OutlinedTextField(query, { query = it }, label = { Text("Search") })
+                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            items(catalog.filter {
+                                it.name.contains(query, true) || it.type.equals(query, true)
+                            }) { item ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showCatalog = false
+                                            fetchItem(item)
+                                        }
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${item.name}  [${item.type}]")
+                                        if (item.desc.isNotBlank()) {
+                                            Text(item.desc, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        catalog = catalog.filter { it !== item }
+                                        saveCatalog()
+                                    }) { Text("✕") }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showCatalog = false }) { Text("Close") } }
+            )
+        }
+
+        if (showAdd) {
+            AlertDialog(
+                onDismissRequest = { showAdd = false },
+                title = { Text("Add entry") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        OutlinedTextField(addName, { addName = it }, label = { Text("Name") })
+                        OutlinedTextField(addDesc, { addDesc = it }, label = { Text("Description") })
+                        OutlinedTextField(addUrl, { addUrl = it }, label = { Text("Direct link (https)") })
+                        OutlinedTextField(addSha, { addSha = it }, label = { Text("SHA-256 (optional)") })
+                        Row {
+                            types.take(2).forEach { t ->
+                                TextButton(onClick = { addType = t }) {
+                                    Text(if (addType == t) "[$t]" else t)
+                                }
+                            }
+                        }
+                        Row {
+                            types.drop(2).forEach { t ->
+                                TextButton(onClick = { addType = t }) {
+                                    Text(if (addType == t) "[$t]" else t)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (addName.isNotBlank() && addUrl.isNotBlank()) {
+                            catalog = catalog + CatalogItem(
+                                addName.trim(), addDesc.trim(), addType,
+                                addUrl.trim(), addSha.trim().lowercase()
+                            )
+                            saveCatalog()
+                            addName = ""; addDesc = ""; addUrl = ""; addSha = ""
+                            showAdd = false
+                        }
+                    }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+            )
+        }
+
+        if (showImport) {
+            AlertDialog(
+                onDismissRequest = { showImport = false },
+                title = { Text("Import catalog") },
+                text = {
+                    OutlinedTextField(importUrl, { importUrl = it }, label = { Text("Link to catalog.json") })
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showImport = false
+                        importCatalog(importUrl)
+                    }) { Text("Import") }
+                },
+                dismissButton = { TextButton(onClick = { showImport = false }) { Text("Cancel") } }
+            )
         }
     }
 }
