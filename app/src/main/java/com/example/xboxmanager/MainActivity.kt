@@ -794,8 +794,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-            OutlinedTextField(ip, { ip = it }, label = { Text("Console IP") }, placeholder = { Text("Paste your console IP here") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                                Row(
+               Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
