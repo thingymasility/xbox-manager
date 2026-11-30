@@ -114,9 +114,9 @@ class MainActivity : ComponentActivity() {
     private val hexId = Regex("[0-9A-Fa-f]{8}")
     private val prefs by lazy { getSharedPreferences("xm", MODE_PRIVATE) }
 
-    private var ip by mutableStateOf("192.168.1.110")
-    private var user by mutableStateOf("xbox")
-    private var pass by mutableStateOf("xbox")
+    private var ip by mutableStateOf("")
+    private var user by mutableStateOf("")
+    private var pass by mutableStateOf("")
     private var status by mutableStateOf("Not connected")
     private var path by mutableStateOf("/")
     private var busy by mutableStateOf(false)
@@ -794,8 +794,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-                OutlinedTextField(ip, { ip = it }, label = { Text("Console IP") }, modifier = Modifier.fillMaxWidth())
-                                Row(
+            OutlinedTextField(ip, { ip = it }, label = { Text("Console IP") }, placeholder = { Text("Paste your console IP here") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                                Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -816,10 +816,29 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                                }
+                }
+                OutlinedTextField(
+                    ip, { ip = it },
+                    label = { Text("Console IP") },
+                    placeholder = { Text("Paste your console IP here") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(user, { user = it }, label = { Text("User") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        user, { user = it },
+                        label = { Text("User") },
+                        placeholder = { Text("Your FTP user") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        pass, { pass = it },
+                        label = { Text("Password") },
+                        placeholder = { Text("Your FTP password") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
