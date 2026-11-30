@@ -22,6 +22,10 @@ jobs:
           cargo ndk -t arm64-v8a build --release
           mkdir -p ../app/src/main/jniLibs/arm64-v8a
           cp target/aarch64-linux-android/release/iso2god ../app/src/main/jniLibs/arm64-v8a/libiso2god.so
+      - name: Copy icon
+        run: |
+          mkdir -p app/src/main/res/mipmap-xxxhdpi
+          cp ic_launcher.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
