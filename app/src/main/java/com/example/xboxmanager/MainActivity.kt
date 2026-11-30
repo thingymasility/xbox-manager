@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
@@ -36,6 +37,75 @@ data class CatalogItem(
     val url: String,
     val sha256: String
 )
+    val HELP_EN = """
+SETUP
+1. On your console, start Aurora (or FSD) and turn on its FTP server.
+2. Put your phone on the same Wi-Fi as the console.
+3. Type the console IP, user and password, then tap Connect.
+
+BUTTONS
+Connect - logs in to the console and shows its drives (Hdd1, Usb0, Usb1...).
+
+Upload file - sends files from your phone to the folder you are viewing.
+
+Upload folder - sends a whole folder (for example DLC or a game folder), subfolders included.
+
+Convert ISO - converts an ISO from your phone to the Games on Demand (GOD) format and sends it to the folder you are viewing. You need free space on the phone about the size of the ISO. Turn on "All files access" when Android asks.
+
+Catalog - your personal list of direct download links. Add entries yourself, then tap one to download it, convert it if it is an ISO, unzip it if it is a .zip, and send it to the folder you are viewing. The SHA-256 hash is optional; if it does not match, the file is refused.
+
+Names - in a folder full of title ID folders (such as Content/0000000000000000), reads each game's real name and shows it next to the ID. Names are saved on the phone.
+
+New - creates a folder or a text file in the current folder.
+
+Search - looks for names inside the current folder and everything below it. Tap a result to jump to it.
+
+TIPS
+- Browse to the destination folder first, then tap the action button.
+- Keep the app open and the screen on during big transfers.
+- After sending a game, run a rescan in Aurora.
+- Only use this app with files you own.
+""".trimIndent()
+
+val HELP_PT = """
+CONFIGURAÇÃO
+1. No console, abra o Aurora (ou FSD) e ative o servidor FTP.
+2. Deixe o celular no mesmo Wi-Fi do console.
+3. Digite o IP do console, usuário e senha e toque em Connect.
+
+BOTÕES
+Connect - entra no console e mostra os discos (Hdd1, Usb0, Usb1...).
+
+Upload file - envia arquivos do celular para a pasta que você está vendo.
+
+Upload folder - envia uma pasta inteira (por exemplo DLC ou pasta de jogo), com as subpastas.
+
+Convert ISO - converte uma ISO do celular para o formato Games on Demand (GOD) e envia para a pasta que você está vendo. Você precisa de espaço livre no celular, mais ou menos o tamanho da ISO. Ative "Acesso a todos os arquivos" quando o Android pedir.
+
+Catalog - sua lista pessoal de links diretos. Adicione as entradas você mesmo e toque em uma para baixar, converter se for ISO, descompactar se for .zip e enviar para a pasta que você está vendo. O hash SHA-256 é opcional; se não bater, o arquivo é recusado.
+
+Names - em uma pasta cheia de pastas com title ID (como Content/0000000000000000), lê o nome real de cada jogo e mostra ao lado do ID. Os nomes ficam salvos no celular.
+
+New - cria uma pasta ou um arquivo de texto na pasta atual.
+
+Search - procura nomes dentro da pasta atual e de tudo que está abaixo dela. Toque em um resultado para ir até ele.
+
+DICAS
+- Entre primeiro na pasta de destino e depois toque no botão da ação.
+- Deixe o app aberto e a tela ligada em transferências grandes.
+- Depois de enviar um jogo, faça um rescan no Aurora.
+- Use este app somente com arquivos que você possui.
+""".trimIndent()
+
+val ABOUT_TEXT = """
+Xbox Manager
+Version 1.0
+
+Open-source components:
+- iso2god-rs by iliazeus (MIT License), used for ISO to GOD conversion
+- Apache Commons Net (Apache License 2.0), used for FTP
+- Android Jetpack / Compose (Apache License 2.0)
+""".trimIndent()
 
 class MainActivity : ComponentActivity() {
     private val ftp = FTPClient()
@@ -79,6 +149,10 @@ class MainActivity : ComponentActivity() {
     private var addUrl by mutableStateOf("")
     private var addSha by mutableStateOf("")
     private var addType by mutableStateOf("ISO")
+        private var showMenu by mutableStateOf(false)
+    private var showHelp by mutableStateOf(false)
+    private var showAbout by mutableStateOf(false)
+    private var helpLang by mutableStateOf("en")
 
     private var doneBytes = 0L
     private var allBytes = 0L
@@ -721,6 +795,28 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 OutlinedTextField(ip, { ip = it }, label = { Text("Console IP") }, modifier = Modifier.fillMaxWidth())
+                                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Xbox Manager", style = MaterialTheme.typography.titleLarge)
+                    Box {
+                        TextButton(onClick = { showMenu = true }) {
+                            Text("☰", style = MaterialTheme.typography.titleLarge)
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Help") },
+                                onClick = { showMenu = false; showHelp = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("About & licenses") },
+                                onClick = { showMenu = false; showAbout = true }
+                            )
+                        }
+                    }
+                                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(user, { user = it }, label = { Text("User") }, modifier = Modifier.weight(1f))
                     OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, modifier = Modifier.weight(1f))
@@ -763,6 +859,38 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+                if (showHelp) {
+            AlertDialog(
+                onDismissRequest = { showHelp = false },
+                title = { Text(if (helpLang == "pt") "Ajuda" else "Help") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(if (helpLang == "pt") HELP_PT else HELP_EN)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showHelp = false }) {
+                        Text(if (helpLang == "pt") "Fechar" else "Close")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { helpLang = if (helpLang == "pt") "en" else "pt" }) {
+                        Text(if (helpLang == "pt") "English" else "Português")
+                    }
+                }
+            )
+        }
+
+        if (showAbout) {
+            AlertDialog(
+                onDismissRequest = { showAbout = false },
+                title = { Text("About") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) { Text(ABOUT_TEXT) }
+                },
+                confirmButton = { TextButton(onClick = { showAbout = false }) { Text("Close") } }
+            )
+        }
         if (showNew) {
             AlertDialog(
                 onDismissRequest = { showNew = false },
