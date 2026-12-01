@@ -43,6 +43,8 @@ data class CatalogItem(
     val dlc: List<Dlc> = emptyList()
 )
 
+val CATALOG_URL = "https://raw.githubusercontent.com/thingymasility/xbox-manager-catalog/refs/heads/main/catalog.json"
+
 val HELP_EN = """
 SETUP
 1. On your console, start Aurora (or FSD) and turn on its FTP server.
@@ -58,7 +60,7 @@ Upload folder - sends a whole folder (for example DLC or a game folder), subfold
 
 Convert ISO - converts an ISO from your phone to the Games on Demand (GOD) format and sends it to the folder you are viewing. You need free space on the phone about the size of the ISO. Turn on "All files access" when Android asks.
 
-Catalog - a list of direct download links. Tap Source and paste the link to a catalog.json file, or add entries yourself with + Add. Tap an entry to download it, convert it if it is an ISO, unzip it if it is a .zip, and send it to the folder you are viewing. Entries marked not available are greyed out. If an entry has DLC, you pick from a list of DLC names. The SHA-256 hash is optional; if it does not match, the file is refused. Refresh reloads the catalog from its source.
+Catalog - the official list of downloads for the app (homebrew and emulators). You can open it without connecting to the console. Tap an entry to choose: send it to the console folder you are viewing (it downloads, converts if it is an ISO, unzips if it is a .zip), save it to your phone (Download/XboxManager), or, for ISOs, convert it to GOD and save it on your phone. Entries marked not available are greyed out. If an entry has DLC, tap a DLC name to get it the same way. If a SHA-256 hash is listed and does not match, the file is refused. Refresh reloads the catalog.
 
 Names - in a folder full of title ID folders (such as Content/0000000000000000), reads each game's real name and shows it next to the ID. Names are saved on the phone.
 
@@ -88,7 +90,7 @@ Upload folder - envia uma pasta inteira (por exemplo DLC ou pasta de jogo), com 
 
 Convert ISO - converte uma ISO do celular para o formato Games on Demand (GOD) e envia para a pasta que você está vendo. Você precisa de espaço livre no celular, mais ou menos o tamanho da ISO. Ative "Acesso a todos os arquivos" quando o Android pedir.
 
-Catalog - uma lista de links diretos. Toque em Source e cole o link de um arquivo catalog.json, ou adicione entradas com + Add. Toque em uma entrada para baixar, converter se for ISO, descompactar se for .zip e enviar para a pasta que você está vendo. Entradas marcadas como not available ficam apagadas. Se a entrada tiver DLC, você escolhe numa lista de nomes. O hash SHA-256 é opcional; se não bater, o arquivo é recusado. Refresh recarrega o catálogo da fonte.
+Catalog - a lista oficial de downloads do app (homebrew e emuladores). Você pode abrir sem conectar ao console. Toque em uma entrada para escolher: enviar para a pasta do console que você está vendo (baixa, converte se for ISO, descompacta se for .zip), salvar no celular (Download/XboxManager) ou, para ISOs, converter para GOD e salvar no celular. Entradas marcadas como not available ficam apagadas. Se a entrada tiver DLC, toque no nome do DLC para pegar do mesmo jeito. Se houver hash SHA-256 e ele não bater, o arquivo é recusado. Refresh recarrega o catálogo.
 
 Names - em uma pasta cheia de pastas com title ID (como Content/0000000000000000), lê o nome real de cada jogo e mostra ao lado do ID. Os nomes ficam salvos no celular.
 
@@ -115,7 +117,6 @@ Open-source components:
 
 class MainActivity : ComponentActivity() {
     private val ftp = FTPClient()
-    private val types = listOf("ISO", "GOD", "XEX", "DLC", "Homebrew")
     private val ROOT = "/storage/emulated/0"
     private val hexId = Regex("[0-9A-Fa-f]{8}")
     private val prefs by lazy { getSharedPreferences("xm", MODE_PRIVATE) }
@@ -146,17 +147,9 @@ class MainActivity : ComponentActivity() {
 
     private var catalog by mutableStateOf(listOf<CatalogItem>())
     private var showCatalog by mutableStateOf(false)
-    private var showAdd by mutableStateOf(false)
-    private var showImport by mutableStateOf(false)
     private var query by mutableStateOf("")
-    private var importUrl by mutableStateOf("")
-    private var addName by mutableStateOf("")
-    private var addDesc by mutableStateOf("")
-    private var addUrl by mutableStateOf("")
-    private var addSha by mutableStateOf("")
-    private var addType by mutableStateOf("ISO")
     private var filterType by mutableStateOf("All")
-    private var dlcItem by mutableStateOf<CatalogItem?>(null)
+    private var actionItem by mutableStateOf<CatalogItem?>(null)
 
     private var showMenu by mutableStateOf(false)
     private var showHelp by mutableStateOf(false)
@@ -180,8 +173,7 @@ class MainActivity : ComponentActivity() {
                 names = m
             } catch (e: Exception) { }
         }
-        importUrl = prefs.getString("catalogUrl", "") ?: ""
-        if (importUrl.isNotBlank()) importCatalog(importUrl, silent = true)
+        importCatalog(CATALOG_URL, silent = true)
         setContent { MaterialTheme { Screen() } }
     }
 
@@ -246,9 +238,8 @@ class MainActivity : ComponentActivity() {
             try {
                 if (!silent) status = "Loading catalog..."
                 val items = parseCatalog(java.net.URL(url.trim()).readText())
-                catalog = catalog.filter { c -> items.none { it.name == c.name } } + items
+                catalog = items
                 saveCatalog()
-                prefs.edit().putString("catalogUrl", url.trim()).apply()
                 if (!silent) status = "Catalog loaded: ${items.size} items"
             } catch (e: Exception) {
                 if (!silent) status = "Catalog error: ${e.message}"
@@ -596,15 +587,19 @@ class MainActivity : ComponentActivity() {
     private fun hasAllFilesAccess() =
         Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
 
+    private fun askAllFilesAccess() {
+        status = "Turn on 'All files access' for this app, then come back and try again"
+        startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+        )
+    }
+
     private fun startPicking(mode: String) {
         if (!hasAllFilesAccess()) {
-            status = "Turn on 'All files access' for this app, then come back and try again"
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
+            askAllFilesAccess()
             return
         }
         pickMode = mode
@@ -759,6 +754,46 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun saveToPhone(item: CatalogItem, convert: Boolean) {
+        if (busy) return
+        if (!hasAllFilesAccess()) {
+            askAllFilesAccess()
+            return
+        }
+        busy = true
+        thread {
+            val work = File(workRoot(), "dl_tmp")
+            try {
+                work.deleteRecursively()
+                work.mkdirs()
+                val outRoot = File(ROOT, "Download/XboxManager")
+                outRoot.mkdirs()
+                val name = fileNameFromUrl(item.url)
+                if (!convert) {
+                    val dest = File(outRoot, name)
+                    if (!downloadFile(item.url, dest, item.sha256)) {
+                        dest.delete()
+                        return@thread
+                    }
+                    status = "Saved to phone:\n${dest.absolutePath}"
+                } else {
+                    val file = File(work, name)
+                    if (!downloadFile(item.url, file, item.sha256)) return@thread
+                    val out = File(outRoot, "GOD/" + name.substringBeforeLast('.'))
+                    out.deleteRecursively()
+                    out.mkdirs()
+                    if (!convertIso(file, out)) return@thread
+                    status = "Converted and saved to phone:\n${out.absolutePath}"
+                }
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                work.deleteRecursively()
+                busy = false
+            }
+        }
+    }
+
     // ---------- UI ----------
 
     @Composable
@@ -872,7 +907,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Btn("Convert ISO", !busy && connected) { startPicking("iso") }
-                    Btn("Catalog", !busy && connected) { showCatalog = true }
+                    Btn("Catalog", !busy) { showCatalog = true }
                     Btn("Names", !busy && connected) { resolveNames() }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -1003,13 +1038,13 @@ class MainActivity : ComponentActivity() {
                 title = { Text("Catalog") },
                 text = {
                     Column {
-                        Text("Sends to: $path", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            if (connected) "Console folder: $path"
+                            else "Not connected: you can still save to your phone",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Row {
-                            TextButton(onClick = { showAdd = true }) { Text("+ Add") }
-                            TextButton(onClick = { showImport = true }) { Text("Source") }
-                            TextButton(onClick = {
-                                if (importUrl.isNotBlank()) importCatalog(importUrl)
-                            }) { Text("Refresh") }
+                            TextButton(onClick = { importCatalog(CATALOG_URL) }) { Text("Refresh") }
                         }
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             listOf("All", "ISO", "GOD", "XEX", "DLC", "Homebrew").forEach { t ->
@@ -1027,32 +1062,26 @@ class MainActivity : ComponentActivity() {
                                 val ok = item.status == "available"
                                 val c = if (ok) MaterialTheme.colorScheme.onSurface
                                 else MaterialTheme.colorScheme.outline
-                                Row(
+                                Column(
                                     Modifier
                                         .fillMaxWidth()
                                         .clickable(enabled = ok) {
                                             showCatalog = false
-                                            if (item.dlc.isNotEmpty()) dlcItem = item else fetchItem(item)
+                                            actionItem = item
                                         }
                                         .padding(vertical = 8.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("${item.name}  [${item.type}]", color = c)
-                                        if (item.desc.isNotBlank()) {
-                                            Text(item.desc, style = MaterialTheme.typography.bodySmall, color = c)
-                                        }
-                                        Text(
-                                            (if (ok) "Available" else "Not available") + "  •  " +
-                                                (if (item.dlc.isEmpty()) "DLC: none"
-                                                else "DLC available (${item.dlc.size})"),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = c
-                                        )
+                                    Text("${item.name}  [${item.type}]", color = c)
+                                    if (item.desc.isNotBlank()) {
+                                        Text(item.desc, style = MaterialTheme.typography.bodySmall, color = c)
                                     }
-                                    TextButton(onClick = {
-                                        catalog = catalog.filter { it !== item }
-                                        saveCatalog()
-                                    }) { Text("✕") }
+                                    Text(
+                                        (if (ok) "Available" else "Not available") + "  •  " +
+                                            (if (item.dlc.isEmpty()) "DLC: none"
+                                            else "DLC available (${item.dlc.size})"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c
+                                    )
                                 }
                             }
                         }
@@ -1062,88 +1091,50 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        dlcItem?.let { item ->
+        actionItem?.let { item ->
             AlertDialog(
-                onDismissRequest = { dlcItem = null },
+                onDismissRequest = { actionItem = null },
                 title = { Text(item.name) },
                 text = {
-                    Column {
-                        if (item.url.isNotBlank()) {
-                            TextButton(onClick = { dlcItem = null; fetchItem(item) }) { Text("Send game") }
-                        }
-                        Text("DLC", style = MaterialTheme.typography.titleSmall)
-                        item.dlc.forEach { d ->
-                            TextButton(
-                                enabled = d.url.isNotBlank(),
-                                onClick = {
-                                    dlcItem = null
-                                    fetchItem(CatalogItem(d.name, "", "DLC", d.url, d.sha256))
-                                }
-                            ) { Text(d.name) }
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { dlcItem = null }) { Text("Close") } }
-            )
-        }
-
-        if (showAdd) {
-            AlertDialog(
-                onDismissRequest = { showAdd = false },
-                title = { Text("Add entry") },
-                text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        OutlinedTextField(addName, { addName = it }, label = { Text("Name") })
-                        OutlinedTextField(addDesc, { addDesc = it }, label = { Text("Description") })
-                        OutlinedTextField(addUrl, { addUrl = it }, label = { Text("Direct link (https)") })
-                        OutlinedTextField(addSha, { addSha = it }, label = { Text("SHA-256 (optional)") })
-                        Row {
-                            types.take(3).forEach { t ->
-                                TextButton(onClick = { addType = t }) {
-                                    Text(if (addType == t) "[$t]" else t)
-                                }
+                        if (item.desc.isNotBlank()) {
+                            Text(item.desc, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (item.url.isNotBlank()) {
+                            TextButton(
+                                enabled = connected && !busy,
+                                onClick = { actionItem = null; fetchItem(item) }
+                            ) {
+                                Text(
+                                    if (connected) "Send to console ($path)"
+                                    else "Send to console (connect first)"
+                                )
+                            }
+                            TextButton(
+                                enabled = !busy,
+                                onClick = { actionItem = null; saveToPhone(item, false) }
+                            ) { Text("Save to phone") }
+                            if (item.type == "ISO") {
+                                TextButton(
+                                    enabled = !busy,
+                                    onClick = { actionItem = null; saveToPhone(item, true) }
+                                ) { Text("Convert to GOD and save to phone") }
                             }
                         }
-                        Row {
-                                                        types.drop(3).forEach { t ->
-                                TextButton(onClick = { addType = t }) {
-                                    Text(if (addType == t) "[$t]" else t)
-                                }
+                        if (item.dlc.isNotEmpty()) {
+                            Text("DLC", style = MaterialTheme.typography.titleSmall)
+                            item.dlc.forEach { d ->
+                                TextButton(
+                                    enabled = d.url.isNotBlank(),
+                                    onClick = {
+                                        actionItem = CatalogItem(d.name, "", "DLC", d.url, d.sha256)
+                                    }
+                                ) { Text(d.name) }
                             }
                         }
                     }
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        if (addName.isNotBlank() && addUrl.isNotBlank()) {
-                            catalog = catalog + CatalogItem(
-                                addName.trim(), addDesc.trim(), addType,
-                                addUrl.trim(), addSha.trim().lowercase()
-                            )
-                            saveCatalog()
-                            addName = ""; addDesc = ""; addUrl = ""; addSha = ""
-                            showAdd = false
-                        }
-                    }) { Text("Save") }
-                },
-                dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
-            )
-        }
-
-        if (showImport) {
-            AlertDialog(
-                onDismissRequest = { showImport = false },
-                title = { Text("Catalog source") },
-                text = {
-                    OutlinedTextField(importUrl, { importUrl = it }, label = { Text("Link to catalog.json") })
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showImport = false
-                        importCatalog(importUrl)
-                    }) { Text("Import") }
-                },
-                dismissButton = { TextButton(onClick = { showImport = false }) { Text("Cancel") } }
+                confirmButton = { TextButton(onClick = { actionItem = null }) { Text("Close") } }
             )
         }
     }
