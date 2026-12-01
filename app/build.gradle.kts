@@ -20,7 +20,15 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
         buildFeatures { compose = true }
-    packaging { jniLibs { useLegacyPackaging = true } }
+        packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources {
+            excludes += setOf(
+                "META-INF/LICENSE*", "META-INF/NOTICE*",
+                "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST"
+            )
+        }
+    }
 }
 
 dependencies {
@@ -28,4 +36,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("commons-net:commons-net:3.11.1")
+    implementation("org.apache.commons:commons-compress:1.26.2")
+    implementation("org.tukaani:xz:1.9")
+    implementation("com.github.junrar:junrar:7.4.1")
 }
