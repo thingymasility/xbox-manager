@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPFile
@@ -49,9 +51,15 @@ val HELP_EN = """
 SETUP
 1. On your console, start Aurora (or FSD) and turn on its FTP server.
 2. Put your phone on the same Wi-Fi as the console.
-3. Type the console IP, user and password, then tap Connect.
+3. Open the menu (the three lines at the top left), choose Console files, type the console IP, user and password, then tap Connect.
 
-BUTTONS
+MENU
+Console files - browse and manage the files on your console.
+Catalog - the official list of downloads for the app (homebrew and emulators). It works without connecting to the console.
+Help - this page.
+About & licenses - credits.
+
+CONSOLE FILES
 Connect - logs in to the console and shows its drives (Hdd1, Usb0, Usb1...).
 
 Upload file - sends files from your phone to the folder you are viewing.
@@ -60,13 +68,16 @@ Upload folder - sends a whole folder (for example DLC or a game folder), subfold
 
 Convert ISO - converts an ISO from your phone to the Games on Demand (GOD) format and sends it to the folder you are viewing. You need free space on the phone about the size of the ISO. Turn on "All files access" when Android asks.
 
-Catalog - the official list of downloads for the app (homebrew and emulators). You can open it without connecting to the console. Tap an entry to choose: send it to the console folder you are viewing (it downloads, converts if it is an ISO, unzips if it is a .zip), save it to your phone (Download/XboxManager), or, for ISOs, convert it to GOD and save it on your phone. Entries marked not available are greyed out. If an entry has DLC, tap a DLC name to get it the same way. If a SHA-256 hash is listed and does not match, the file is refused. Refresh reloads the catalog.
+Extract - extracts a .zip, .7z or .rar file from your phone and sends the files to the folder you are viewing. RAR5 is not supported (use RAR4, 7z or zip).
 
 Names - in a folder full of title ID folders (such as Content/0000000000000000), reads each game's real name and shows it next to the ID. Names are saved on the phone.
 
 New - creates a folder or a text file in the current folder.
 
 Search - looks for names inside the current folder and everything below it. Tap a result to jump to it.
+
+CATALOG
+Tap an entry to choose: send it to the console folder you are viewing, save it to your phone (Download/XboxManager), or, for ISOs, convert it to GOD and save it on your phone. Archives (.zip, .7z, .rar) are extracted before they are sent to the console. Entries marked not available are greyed out. If an entry has DLC, tap a DLC name to get it the same way. If a SHA-256 hash is listed and does not match, the file is refused. Refresh reloads the catalog.
 
 TIPS
 - Browse to the destination folder first, then tap the action button.
@@ -79,9 +90,15 @@ val HELP_PT = """
 CONFIGURAÇÃO
 1. No console, abra o Aurora (ou FSD) e ative o servidor FTP.
 2. Deixe o celular no mesmo Wi-Fi do console.
-3. Digite o IP do console, usuário e senha e toque em Connect.
+3. Abra o menu (as três linhas no canto superior esquerdo), escolha Console files, digite o IP do console, usuário e senha e toque em Connect.
 
-BOTÕES
+MENU
+Console files - navegue e gerencie os arquivos do console.
+Catalog - a lista oficial de downloads do app (homebrew e emuladores). Funciona sem conectar ao console.
+Help - esta página.
+About & licenses - créditos.
+
+CONSOLE FILES
 Connect - entra no console e mostra os discos (Hdd1, Usb0, Usb1...).
 
 Upload file - envia arquivos do celular para a pasta que você está vendo.
@@ -90,13 +107,16 @@ Upload folder - envia uma pasta inteira (por exemplo DLC ou pasta de jogo), com 
 
 Convert ISO - converte uma ISO do celular para o formato Games on Demand (GOD) e envia para a pasta que você está vendo. Você precisa de espaço livre no celular, mais ou menos o tamanho da ISO. Ative "Acesso a todos os arquivos" quando o Android pedir.
 
-Catalog - a lista oficial de downloads do app (homebrew e emuladores). Você pode abrir sem conectar ao console. Toque em uma entrada para escolher: enviar para a pasta do console que você está vendo (baixa, converte se for ISO, descompacta se for .zip), salvar no celular (Download/XboxManager) ou, para ISOs, converter para GOD e salvar no celular. Entradas marcadas como not available ficam apagadas. Se a entrada tiver DLC, toque no nome do DLC para pegar do mesmo jeito. Se houver hash SHA-256 e ele não bater, o arquivo é recusado. Refresh recarrega o catálogo.
+Extract - extrai um arquivo .zip, .7z ou .rar do celular e envia os arquivos para a pasta que você está vendo. RAR5 não é suportado (use RAR4, 7z ou zip).
 
 Names - em uma pasta cheia de pastas com title ID (como Content/0000000000000000), lê o nome real de cada jogo e mostra ao lado do ID. Os nomes ficam salvos no celular.
 
 New - cria uma pasta ou um arquivo de texto na pasta atual.
 
 Search - procura nomes dentro da pasta atual e de tudo que está abaixo dela. Toque em um resultado para ir até ele.
+
+CATALOG
+Toque em uma entrada para escolher: enviar para a pasta do console que você está vendo, salvar no celular (Download/XboxManager) ou, para ISOs, converter para GOD e salvar no celular. Arquivos compactados (.zip, .7z, .rar) são extraídos antes de ir para o console. Entradas marcadas como not available ficam apagadas. Se a entrada tiver DLC, toque no nome do DLC para pegar do mesmo jeito. Se houver hash SHA-256 e ele não bater, o arquivo é recusado. Refresh recarrega o catálogo.
 
 DICAS
 - Entre primeiro na pasta de destino e depois toque no botão da ação.
@@ -112,6 +132,9 @@ Version 1.0
 Open-source components:
 - iso2god-rs by iliazeus (MIT License), used for ISO to GOD conversion
 - Apache Commons Net (Apache License 2.0), used for FTP
+- Apache Commons Compress (Apache License 2.0), used for 7z
+- XZ for Java (public domain), used for 7z
+- Junrar (UnRar license), used for RAR
 - Android Jetpack / Compose (Apache License 2.0)
 """.trimIndent()
 
@@ -121,6 +144,7 @@ class MainActivity : ComponentActivity() {
     private val hexId = Regex("[0-9A-Fa-f]{8}")
     private val prefs by lazy { getSharedPreferences("xm", MODE_PRIVATE) }
 
+    private var screen by mutableStateOf("console")
     private var ip by mutableStateOf("")
     private var user by mutableStateOf("")
     private var pass by mutableStateOf("")
@@ -146,14 +170,10 @@ class MainActivity : ComponentActivity() {
     private var cancelSearch = false
 
     private var catalog by mutableStateOf(listOf<CatalogItem>())
-    private var showCatalog by mutableStateOf(false)
+    private var catalogMsg by mutableStateOf("")
     private var query by mutableStateOf("")
     private var filterType by mutableStateOf("All")
     private var actionItem by mutableStateOf<CatalogItem?>(null)
-
-    private var showMenu by mutableStateOf(false)
-    private var showHelp by mutableStateOf(false)
-    private var showAbout by mutableStateOf(false)
     private var helpLang by mutableStateOf("en")
 
     private var doneBytes = 0L
@@ -173,7 +193,7 @@ class MainActivity : ComponentActivity() {
                 names = m
             } catch (e: Exception) { }
         }
-        importCatalog(CATALOG_URL, silent = true)
+        importCatalog(CATALOG_URL)
         setContent { MaterialTheme { Screen() } }
     }
 
@@ -233,16 +253,17 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putString("titles", o.toString()).apply()
     }
 
-    private fun importCatalog(url: String, silent: Boolean = false) {
+    private fun importCatalog(url: String) {
         thread {
             try {
-                if (!silent) status = "Loading catalog..."
-                val items = parseCatalog(java.net.URL(url.trim()).readText())
+                catalogMsg = "Loading..."
+                val fresh = url.trim() + "?t=" + System.currentTimeMillis()
+                val items = parseCatalog(java.net.URL(fresh).readText())
                 catalog = items
                 saveCatalog()
-                if (!silent) status = "Catalog loaded: ${items.size} items"
+                catalogMsg = "Catalog loaded: ${items.size} items"
             } catch (e: Exception) {
-                if (!silent) status = "Catalog error: ${e.message}"
+                catalogMsg = "Catalog error: ${e.message}"
             }
         }
     }
@@ -387,8 +408,6 @@ class MainActivity : ComponentActivity() {
         return ok
     }
 
-    // ---------- upload a whole folder ----------
-
     private fun sendFolder(dir: File) {
         if (busy) return
         busy = true
@@ -416,7 +435,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------- title names ----------
+        // ---------- title names ----------
 
     private fun decodeName(b: ByteArray, off: Int, len: Int): String {
         val utf16 = b[off].toInt() == 0 && b[off + 1].toInt() != 0
@@ -582,7 +601,7 @@ class MainActivity : ComponentActivity() {
         load(dir)
     }
 
-    // ---------- ISO conversion ----------
+    // ---------- local picker, ISO and archives ----------
 
     private fun hasAllFilesAccess() =
         Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
@@ -606,11 +625,18 @@ class MainActivity : ComponentActivity() {
         openLocal(File(ROOT))
     }
 
+    private fun isArchive(name: String): Boolean {
+        val n = name.lowercase()
+        return n.endsWith(".zip") || n.endsWith(".7z") || n.endsWith(".rar")
+    }
+
     private fun openLocal(dir: File) {
         localDir = dir
         localEntries = dir.listFiles().orEmpty()
             .filter {
-                it.isDirectory || (pickMode == "iso" && it.name.lowercase().endsWith(".iso"))
+                it.isDirectory ||
+                    (pickMode == "iso" && it.name.lowercase().endsWith(".iso")) ||
+                    (pickMode == "archive" && isArchive(it.name))
             }
             .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
     }
@@ -668,7 +694,94 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-        // ---------- catalog download ----------
+    private fun unzip(zip: File, outDir: File) {
+        val base = outDir.canonicalPath + File.separator
+        java.util.zip.ZipInputStream(zip.inputStream()).use { zin ->
+            while (true) {
+                val e = zin.nextEntry ?: break
+                val f = File(outDir, e.name)
+                if (!f.canonicalPath.startsWith(base)) continue
+                if (e.isDirectory) {
+                    f.mkdirs()
+                } else {
+                    f.parentFile?.mkdirs()
+                    f.outputStream().use { zin.copyTo(it) }
+                }
+            }
+        }
+    }
+
+    private fun extract7z(archive: File, outDir: File) {
+        val base = outDir.canonicalPath + File.separator
+        org.apache.commons.compress.archivers.sevenz.SevenZFile(archive).use { sz ->
+            while (true) {
+                val e = sz.nextEntry ?: break
+                val f = File(outDir, e.name)
+                if (!f.canonicalPath.startsWith(base)) continue
+                if (e.isDirectory) {
+                    f.mkdirs()
+                } else {
+                    f.parentFile?.mkdirs()
+                    f.outputStream().use { out ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val n = sz.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractArchive(file: File, outDir: File): Boolean {
+        val n = file.name.lowercase()
+        status = "Extracting ${file.name}..."
+        try {
+            when {
+                n.endsWith(".zip") -> unzip(file, outDir)
+                n.endsWith(".7z") -> extract7z(file, outDir)
+                n.endsWith(".rar") -> com.github.junrar.Junrar.extract(file, outDir)
+                else -> {
+                    status = "Unsupported archive: ${file.name}"
+                    return false
+                }
+            }
+            return true
+        } catch (e: Exception) {
+            status = if (e.javaClass.simpleName.contains("V5")) {
+                "RAR5 is not supported. Use RAR4, 7z or zip."
+            } else {
+                "Extract error: ${e.message}"
+            }
+            return false
+        }
+    }
+
+    private fun extractAndSend(archive: File) {
+        if (busy) return
+        busy = true
+        val target = path
+        thread {
+            val outDir = File(workRoot(), "ex_tmp")
+            try {
+                outDir.deleteRecursively()
+                outDir.mkdirs()
+                if (!extractArchive(archive, outDir)) return@thread
+                if (!sendToConsole(outDir, target, "Sending ${archive.name}")) return@thread
+                status = "Done! ${archive.name} sent to $target"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                outDir.deleteRecursively()
+                busy = false
+            }
+            load(target, keep = true)
+        }
+    }
+
+    // ---------- catalog download ----------
 
     private fun downloadFile(url: String, dest: File, sha256: String): Boolean {
         val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
@@ -702,23 +815,6 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun unzip(zip: File, outDir: File) {
-        val base = outDir.canonicalPath + File.separator
-        java.util.zip.ZipInputStream(zip.inputStream()).use { zin ->
-            while (true) {
-                val e = zin.nextEntry ?: break
-                val f = File(outDir, e.name)
-                if (!f.canonicalPath.startsWith(base)) continue
-                if (e.isDirectory) {
-                    f.mkdirs()
-                } else {
-                    f.parentFile?.mkdirs()
-                    f.outputStream().use { zin.copyTo(it) }
-                }
-            }
-        }
-    }
-
     private fun fetchItem(item: CatalogItem) {
         if (busy) return
         busy = true
@@ -735,9 +831,8 @@ class MainActivity : ComponentActivity() {
                 if (item.type == "ISO") {
                     if (!convertIso(file, send)) return@thread
                     file.delete()
-                } else if (file.name.lowercase().endsWith(".zip")) {
-                    status = "Unzipping ${file.name}..."
-                    unzip(file, send)
+                } else if (isArchive(file.name)) {
+                    if (!extractArchive(file, send)) return@thread
                     file.delete()
                 } else {
                     file.renameTo(File(send, file.name))
@@ -794,7 +889,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------- UI ----------
+        // ---------- UI ----------
 
     @Composable
     fun Btn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
@@ -806,167 +901,244 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    fun Screen() {
+    fun ConsolePage() {
         val picker = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenMultipleDocuments()
         ) { uris -> upload(uris) }
 
-        Column(Modifier.systemBarsPadding().padding(16.dp)) {
-            if (pickMode != "") {
-                Text(
-                    if (pickMode == "iso") "Choose an ISO" else "Choose a folder to upload",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text("Destination on console: $path")
-                Text(localDir.absolutePath, Modifier.padding(vertical = 4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { pickMode = "" }) { Text("Cancel") }
-                    if (localDir.absolutePath != ROOT) {
-                        TextButton(onClick = { localDir.parentFile?.let { openLocal(it) } }) {
-                            Text("⬆ Up")
-                        }
-                    }
-                    if (pickMode == "folder" && localDir.absolutePath != ROOT) {
-                        Btn("Send this folder") {
-                            val d = localDir
-                            pickMode = ""
-                            sendFolder(d)
-                        }
+        if (pickMode != "") {
+            Text(
+                when (pickMode) {
+                    "iso" -> "Choose an ISO"
+                    "archive" -> "Choose an archive (.zip, .7z, .rar)"
+                    else -> "Choose a folder to upload"
+                },
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text("Destination on console: $path")
+            Text(localDir.absolutePath, Modifier.padding(vertical = 4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { pickMode = "" }) { Text("Cancel") }
+                if (localDir.absolutePath != ROOT) {
+                    TextButton(onClick = { localDir.parentFile?.let { openLocal(it) } }) {
+                        Text("⬆ Up")
                     }
                 }
-                LazyColumn {
-                    items(localEntries) { f ->
-                        Text(
-                            (if (f.isDirectory) "📁 " else "💿 ") + f.name,
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (f.isDirectory) {
-                                        openLocal(f)
-                                    } else {
-                                        pickMode = ""
-                                        convertAndSend(f)
-                                    }
+                if (pickMode == "folder" && localDir.absolutePath != ROOT) {
+                    Btn("Send this folder") {
+                        val d = localDir
+                        pickMode = ""
+                        sendFolder(d)
+                    }
+                }
+            }
+            LazyColumn {
+                items(localEntries) { f ->
+                    Text(
+                        (if (f.isDirectory) "📁 " else if (pickMode == "iso") "💿 " else "📦 ") + f.name,
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (f.isDirectory) {
+                                    openLocal(f)
+                                } else {
+                                    val mode = pickMode
+                                    pickMode = ""
+                                    if (mode == "iso") convertAndSend(f) else extractAndSend(f)
                                 }
-                                .padding(vertical = 10.dp)
-                        )
-                    }
+                            }
+                            .padding(vertical = 10.dp)
+                    )
                 }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Xbox Manager", style = MaterialTheme.typography.titleLarge)
-                    Box {
-                        TextButton(onClick = { showMenu = true }) {
-                            Text("☰", style = MaterialTheme.typography.titleLarge)
-                        }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Help") },
-                                onClick = { showMenu = false; showHelp = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("About & licenses") },
-                                onClick = { showMenu = false; showAbout = true }
-                            )
-                        }
-                    }
-                }
+            }
+        } else {
+            OutlinedTextField(
+                ip, { ip = it },
+                label = { Text("Console IP") },
+                placeholder = { Text("Paste your console IP here") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    ip, { ip = it },
-                    label = { Text("Console IP") },
-                    placeholder = { Text("Paste your console IP here") },
+                    user, { user = it },
+                    label = { Text("User") },
+                    placeholder = { Text("Your FTP user") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f)
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        user, { user = it },
-                        label = { Text("User") },
-                        placeholder = { Text("Your FTP user") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                OutlinedTextField(
+                    pass, { pass = it },
+                    label = { Text("Password") },
+                    placeholder = { Text("Your FTP password") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Btn("Connect", !busy) { connect() }
+                Btn("Upload file", !busy && connected) { picker.launch(arrayOf("*/*")) }
+                Btn("Upload folder", !busy && connected) { startPicking("folder") }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Btn("Convert ISO", !busy && connected) { startPicking("iso") }
+                Btn("Extract", !busy && connected) { startPicking("archive") }
+                Btn("Names", !busy && connected) { resolveNames() }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Btn("New", !busy && connected) { showNew = true }
+                Btn("Search", !busy && connected) { showSearch = true }
+            }
+            Text(status, Modifier.padding(vertical = 8.dp))
+            if (path != "/") {
+                TextButton(enabled = !busy, onClick = {
+                    load(path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" })
+                }) { Text("⬆ Up   ($path)") }
+            }
+            LazyColumn {
+                items(entries) { (name, isDir) ->
+                    val title = if (isDir) names[name.uppercase()] else null
+                    Text(
+                        (if (isDir) "📁 " else "📄 ") + name + (if (title != null) "  —  $title" else ""),
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = isDir && !busy) { load(join(path, name)) }
+                            .padding(vertical = 10.dp)
                     )
-                    OutlinedTextField(
-                        pass, { pass = it },
-                        label = { Text("Password") },
-                        placeholder = { Text("Your FTP password") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun CatalogPage() {
+        Text(
+            if (connected) "Console folder: $path"
+            else "Not connected: you can still save to your phone",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(catalogMsg, style = MaterialTheme.typography.bodySmall)
+        Text(status, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { importCatalog(CATALOG_URL) }) { Text("Refresh") }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            listOf("All", "ISO", "GOD", "XEX", "DLC", "Homebrew").forEach { t ->
+                TextButton(onClick = { filterType = t }) {
+                    Text(if (filterType == t) "[$t]" else t)
+                }
+            }
+        }
+        OutlinedTextField(
+            query, { query = it },
+            label = { Text("Search") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        LazyColumn {
+            items(catalog.filter {
+                (filterType == "All" || it.type.equals(filterType, true)) &&
+                    it.name.contains(query, true)
+            }) { item ->
+                val ok = item.status == "available"
+                val c = if (ok) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.outline
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = ok) { actionItem = item }
+                        .padding(vertical = 8.dp)
+                ) {
+                    Text("${item.name}  [${item.type}]", color = c)
+                    if (item.desc.isNotBlank()) {
+                        Text(item.desc, style = MaterialTheme.typography.bodySmall, color = c)
+                    }
+                    Text(
+                        (if (ok) "Available" else "Not available") + "  •  " +
+                            (if (item.dlc.isEmpty()) "DLC: none"
+                            else "DLC available (${item.dlc.size})"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Btn("Connect", !busy) { connect() }
-                    Btn("Upload file", !busy && connected) { picker.launch(arrayOf("*/*")) }
-                    Btn("Upload folder", !busy && connected) { startPicking("folder") }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Btn("Convert ISO", !busy && connected) { startPicking("iso") }
-                    Btn("Catalog", !busy) { showCatalog = true }
-                    Btn("Names", !busy && connected) { resolveNames() }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Btn("New", !busy && connected) { showNew = true }
-                    Btn("Search", !busy && connected) { showSearch = true }
-                }
-                Text(status, Modifier.padding(vertical = 8.dp))
-                if (path != "/") {
-                    TextButton(enabled = !busy, onClick = {
-                        load(path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" })
-                    }) { Text("⬆ Up   ($path)") }
-                }
-                LazyColumn {
-                    items(entries) { (name, isDir) ->
-                        val title = if (isDir) names[name.uppercase()] else null
-                        Text(
-                            (if (isDir) "📁 " else "📄 ") + name + (if (title != null) "  —  $title" else ""),
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = isDir && !busy) { load(join(path, name)) }
-                                .padding(vertical = 10.dp)
+            }
+        }
+    }
+
+    @Composable
+    fun HelpPage() {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            TextButton(onClick = { helpLang = if (helpLang == "pt") "en" else "pt" }) {
+                Text(if (helpLang == "pt") "English" else "Português")
+            }
+            Text(if (helpLang == "pt") HELP_PT else HELP_EN)
+        }
+    }
+
+    @Composable
+    fun AboutPage() {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(ABOUT_TEXT)
+        }
+    }
+
+    @Composable
+    fun Screen() {
+        val drawerState = rememberDrawerState(DrawerValue.Closed)
+        val scope = rememberCoroutineScope()
+        BackHandler(enabled = screen != "console") { screen = "console" }
+
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet {
+                    Text(
+                        "Xbox Manager",
+                        Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    listOf(
+                        "console" to "Console files",
+                        "catalog" to "Catalog",
+                        "help" to "Help",
+                        "about" to "About & licenses"
+                    ).forEach { (key, label) ->
+                        NavigationDrawerItem(
+                            label = { Text(label) },
+                            selected = screen == key,
+                            onClick = {
+                                screen = key
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         )
                     }
                 }
             }
-        }
-
-        if (showHelp) {
-            AlertDialog(
-                onDismissRequest = { showHelp = false },
-                title = { Text(if (helpLang == "pt") "Ajuda" else "Help") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text(if (helpLang == "pt") HELP_PT else HELP_EN)
+        ) {
+            Column(Modifier.systemBarsPadding().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { scope.launch { drawerState.open() } }) {
+                        Text("☰", style = MaterialTheme.typography.titleLarge)
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showHelp = false }) {
-                        Text(if (helpLang == "pt") "Fechar" else "Close")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { helpLang = if (helpLang == "pt") "en" else "pt" }) {
-                        Text(if (helpLang == "pt") "English" else "Português")
-                    }
+                    Text(
+                        when (screen) {
+                            "catalog" -> "Catalog"
+                            "help" -> if (helpLang == "pt") "Ajuda" else "Help"
+                            "about" -> "About"
+                            else -> "Console files"
+                        },
+                        style = MaterialTheme.typography.titleLarge
+                    )
                 }
-            )
-        }
-
-        if (showAbout) {
-            AlertDialog(
-                onDismissRequest = { showAbout = false },
-                title = { Text("About") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) { Text(ABOUT_TEXT) }
-                },
-                confirmButton = { TextButton(onClick = { showAbout = false }) { Text("Close") } }
-            )
+                when (screen) {
+                    "catalog" -> CatalogPage()
+                    "help" -> HelpPage()
+                    "about" -> AboutPage()
+                    else -> ConsolePage()
+                }
+            }
         }
 
         if (showNew) {
@@ -1029,65 +1201,6 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = { cancelSearch = true; showSearch = false }) { Text("Close") }
                 }
-            )
-        }
-
-        if (showCatalog) {
-            AlertDialog(
-                onDismissRequest = { showCatalog = false },
-                title = { Text("Catalog") },
-                text = {
-                    Column {
-                        Text(
-                            if (connected) "Console folder: $path"
-                            else "Not connected: you can still save to your phone",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Row {
-                            TextButton(onClick = { importCatalog(CATALOG_URL) }) { Text("Refresh") }
-                        }
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            listOf("All", "ISO", "GOD", "XEX", "DLC", "Homebrew").forEach { t ->
-                                TextButton(onClick = { filterType = t }) {
-                                    Text(if (filterType == t) "[$t]" else t)
-                                }
-                            }
-                        }
-                        OutlinedTextField(query, { query = it }, label = { Text("Search") })
-                        LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                            items(catalog.filter {
-                                (filterType == "All" || it.type.equals(filterType, true)) &&
-                                    it.name.contains(query, true)
-                            }) { item ->
-                                val ok = item.status == "available"
-                                val c = if (ok) MaterialTheme.colorScheme.onSurface
-                                else MaterialTheme.colorScheme.outline
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = ok) {
-                                            showCatalog = false
-                                            actionItem = item
-                                        }
-                                        .padding(vertical = 8.dp)
-                                ) {
-                                    Text("${item.name}  [${item.type}]", color = c)
-                                    if (item.desc.isNotBlank()) {
-                                        Text(item.desc, style = MaterialTheme.typography.bodySmall, color = c)
-                                    }
-                                    Text(
-                                        (if (ok) "Available" else "Not available") + "  •  " +
-                                            (if (item.dlc.isEmpty()) "DLC: none"
-                                            else "DLC available (${item.dlc.size})"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c
-                                    )
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showCatalog = false }) { Text("Close") } }
             )
         }
 
