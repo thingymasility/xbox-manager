@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,8 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
@@ -30,14 +31,19 @@ import org.apache.commons.net.io.CopyStreamAdapter
 import java.io.File
 import kotlin.concurrent.thread
 
+data class Dlc(val name: String, val url: String, val sha256: String)
+
 data class CatalogItem(
     val name: String,
     val desc: String,
     val type: String,
     val url: String,
-    val sha256: String
+    val sha256: String,
+    val status: String = "available",
+    val dlc: List<Dlc> = emptyList()
 )
-    val HELP_EN = """
+
+val HELP_EN = """
 SETUP
 1. On your console, start Aurora (or FSD) and turn on its FTP server.
 2. Put your phone on the same Wi-Fi as the console.
@@ -52,7 +58,7 @@ Upload folder - sends a whole folder (for example DLC or a game folder), subfold
 
 Convert ISO - converts an ISO from your phone to the Games on Demand (GOD) format and sends it to the folder you are viewing. You need free space on the phone about the size of the ISO. Turn on "All files access" when Android asks.
 
-Catalog - your personal list of direct download links. Add entries yourself, then tap one to download it, convert it if it is an ISO, unzip it if it is a .zip, and send it to the folder you are viewing. The SHA-256 hash is optional; if it does not match, the file is refused.
+Catalog - a list of direct download links. Tap Source and paste the link to a catalog.json file, or add entries yourself with + Add. Tap an entry to download it, convert it if it is an ISO, unzip it if it is a .zip, and send it to the folder you are viewing. Entries marked not available are greyed out. If an entry has DLC, you pick from a list of DLC names. The SHA-256 hash is optional; if it does not match, the file is refused. Refresh reloads the catalog from its source.
 
 Names - in a folder full of title ID folders (such as Content/0000000000000000), reads each game's real name and shows it next to the ID. Names are saved on the phone.
 
@@ -82,7 +88,7 @@ Upload folder - envia uma pasta inteira (por exemplo DLC ou pasta de jogo), com 
 
 Convert ISO - converte uma ISO do celular para o formato Games on Demand (GOD) e envia para a pasta que você está vendo. Você precisa de espaço livre no celular, mais ou menos o tamanho da ISO. Ative "Acesso a todos os arquivos" quando o Android pedir.
 
-Catalog - sua lista pessoal de links diretos. Adicione as entradas você mesmo e toque em uma para baixar, converter se for ISO, descompactar se for .zip e enviar para a pasta que você está vendo. O hash SHA-256 é opcional; se não bater, o arquivo é recusado.
+Catalog - uma lista de links diretos. Toque em Source e cole o link de um arquivo catalog.json, ou adicione entradas com + Add. Toque em uma entrada para baixar, converter se for ISO, descompactar se for .zip e enviar para a pasta que você está vendo. Entradas marcadas como not available ficam apagadas. Se a entrada tiver DLC, você escolhe numa lista de nomes. O hash SHA-256 é opcional; se não bater, o arquivo é recusado. Refresh recarrega o catálogo da fonte.
 
 Names - em uma pasta cheia de pastas com title ID (como Content/0000000000000000), lê o nome real de cada jogo e mostra ao lado do ID. Os nomes ficam salvos no celular.
 
@@ -109,7 +115,7 @@ Open-source components:
 
 class MainActivity : ComponentActivity() {
     private val ftp = FTPClient()
-    private val types = listOf("ISO", "GOD", "XEX", "Homebrew")
+    private val types = listOf("ISO", "GOD", "XEX", "DLC", "Homebrew")
     private val ROOT = "/storage/emulated/0"
     private val hexId = Regex("[0-9A-Fa-f]{8}")
     private val prefs by lazy { getSharedPreferences("xm", MODE_PRIVATE) }
@@ -149,7 +155,10 @@ class MainActivity : ComponentActivity() {
     private var addUrl by mutableStateOf("")
     private var addSha by mutableStateOf("")
     private var addType by mutableStateOf("ISO")
-        private var showMenu by mutableStateOf(false)
+    private var filterType by mutableStateOf("All")
+    private var dlcItem by mutableStateOf<CatalogItem?>(null)
+
+    private var showMenu by mutableStateOf(false)
     private var showHelp by mutableStateOf(false)
     private var showAbout by mutableStateOf(false)
     private var helpLang by mutableStateOf("en")
@@ -171,6 +180,8 @@ class MainActivity : ComponentActivity() {
                 names = m
             } catch (e: Exception) { }
         }
+        importUrl = prefs.getString("catalogUrl", "") ?: ""
+        if (importUrl.isNotBlank()) importCatalog(importUrl, silent = true)
         setContent { MaterialTheme { Screen() } }
     }
 
@@ -187,26 +198,38 @@ class MainActivity : ComponentActivity() {
         val arr = org.json.JSONArray(text)
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
+            val d = o.optJSONArray("dlc")
+            val dlcs = if (d == null) emptyList() else (0 until d.length()).map { i ->
+                val x = d.getJSONObject(i)
+                Dlc(x.getString("name"), x.optString("url"), x.optString("sha256").lowercase())
+            }
             CatalogItem(
                 o.getString("name"),
                 o.optString("description"),
                 o.optString("type", "Homebrew"),
-                o.getString("url"),
-                o.optString("sha256").lowercase()
+                o.optString("url"),
+                o.optString("sha256").lowercase(),
+                o.optString("status", "available").lowercase(),
+                dlcs
             )
         }
     }
 
     private fun saveCatalog() {
         val arr = org.json.JSONArray()
-        catalog.forEach {
+        catalog.forEach { c ->
+            val dl = org.json.JSONArray()
+            c.dlc.forEach {
+                dl.put(
+                    org.json.JSONObject()
+                        .put("name", it.name).put("url", it.url).put("sha256", it.sha256)
+                )
+            }
             arr.put(
                 org.json.JSONObject()
-                    .put("name", it.name)
-                    .put("description", it.desc)
-                    .put("type", it.type)
-                    .put("url", it.url)
-                    .put("sha256", it.sha256)
+                    .put("name", c.name).put("description", c.desc).put("type", c.type)
+                    .put("url", c.url).put("sha256", c.sha256).put("status", c.status)
+                    .put("dlc", dl)
             )
         }
         prefs.edit().putString("catalog", arr.toString()).apply()
@@ -218,16 +241,17 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putString("titles", o.toString()).apply()
     }
 
-    private fun importCatalog(url: String) {
+    private fun importCatalog(url: String, silent: Boolean = false) {
         thread {
             try {
-                status = "Importing..."
+                if (!silent) status = "Loading catalog..."
                 val items = parseCatalog(java.net.URL(url.trim()).readText())
-                catalog = catalog + items.filter { n -> catalog.none { it.url == n.url } }
+                catalog = catalog.filter { c -> items.none { it.name == c.name } } + items
                 saveCatalog()
-                status = "Imported ${items.size} items"
+                prefs.edit().putString("catalogUrl", url.trim()).apply()
+                if (!silent) status = "Catalog loaded: ${items.size} items"
             } catch (e: Exception) {
-                status = "Import error: ${e.message}"
+                if (!silent) status = "Catalog error: ${e.message}"
             }
         }
     }
@@ -240,8 +264,8 @@ class MainActivity : ComponentActivity() {
                 try { ftp.disconnect() } catch (e: Exception) { }
             }
             ftp.connectTimeout = 5000
-            ftp.connect(ip, 21)
-            if (!ftp.login(user, pass)) {
+            ftp.connect(ip.trim(), 21)
+            if (!ftp.login(user.trim(), pass)) {
                 status = "Login failed"
                 connected = false
                 return false
@@ -596,7 +620,7 @@ class MainActivity : ComponentActivity() {
             .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
     }
 
-        private fun convertIso(iso: File, outDir: File): Boolean {
+    private fun convertIso(iso: File, outDir: File): Boolean {
         val exe = File(applicationInfo.nativeLibraryDir, "libiso2god.so")
         status = "Converting ${iso.name}..."
         val pb = ProcessBuilder(exe.absolutePath, iso.absolutePath, outDir.absolutePath)
@@ -649,7 +673,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------- catalog download ----------
+        // ---------- catalog download ----------
 
     private fun downloadFile(url: String, dest: File, sha256: String): Boolean {
         val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
@@ -794,7 +818,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-               Row(
+                Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -877,7 +901,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-                if (showHelp) {
+        if (showHelp) {
             AlertDialog(
                 onDismissRequest = { showHelp = false },
                 title = { Text(if (helpLang == "pt") "Ajuda" else "Help") },
@@ -909,6 +933,7 @@ class MainActivity : ComponentActivity() {
                 confirmButton = { TextButton(onClick = { showAbout = false }) { Text("Close") } }
             )
         }
+
         if (showNew) {
             AlertDialog(
                 onDismissRequest = { showNew = false },
@@ -975,33 +1000,54 @@ class MainActivity : ComponentActivity() {
         if (showCatalog) {
             AlertDialog(
                 onDismissRequest = { showCatalog = false },
-                title = { Text("My catalog") },
+                title = { Text("Catalog") },
                 text = {
                     Column {
                         Text("Sends to: $path", style = MaterialTheme.typography.bodySmall)
                         Row {
                             TextButton(onClick = { showAdd = true }) { Text("+ Add") }
-                            TextButton(onClick = { showImport = true }) { Text("Import") }
+                            TextButton(onClick = { showImport = true }) { Text("Source") }
+                            TextButton(onClick = {
+                                if (importUrl.isNotBlank()) importCatalog(importUrl)
+                            }) { Text("Refresh") }
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf("All", "ISO", "GOD", "XEX", "DLC", "Homebrew").forEach { t ->
+                                TextButton(onClick = { filterType = t }) {
+                                    Text(if (filterType == t) "[$t]" else t)
+                                }
+                            }
                         }
                         OutlinedTextField(query, { query = it }, label = { Text("Search") })
-                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        LazyColumn(Modifier.heightIn(max = 300.dp)) {
                             items(catalog.filter {
-                                it.name.contains(query, true) || it.type.equals(query, true)
+                                (filterType == "All" || it.type.equals(filterType, true)) &&
+                                    it.name.contains(query, true)
                             }) { item ->
+                                val ok = item.status == "available"
+                                val c = if (ok) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.outline
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .clickable(enabled = ok) {
                                             showCatalog = false
-                                            fetchItem(item)
+                                            if (item.dlc.isNotEmpty()) dlcItem = item else fetchItem(item)
                                         }
                                         .padding(vertical = 8.dp)
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text("${item.name}  [${item.type}]")
+                                        Text("${item.name}  [${item.type}]", color = c)
                                         if (item.desc.isNotBlank()) {
-                                            Text(item.desc, style = MaterialTheme.typography.bodySmall)
+                                            Text(item.desc, style = MaterialTheme.typography.bodySmall, color = c)
                                         }
+                                        Text(
+                                            (if (ok) "Available" else "Not available") + "  •  " +
+                                                (if (item.dlc.isEmpty()) "DLC: none"
+                                                else "DLC available (${item.dlc.size})"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c
+                                        )
                                     }
                                     TextButton(onClick = {
                                         catalog = catalog.filter { it !== item }
@@ -1016,6 +1062,31 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        dlcItem?.let { item ->
+            AlertDialog(
+                onDismissRequest = { dlcItem = null },
+                title = { Text(item.name) },
+                text = {
+                    Column {
+                        if (item.url.isNotBlank()) {
+                            TextButton(onClick = { dlcItem = null; fetchItem(item) }) { Text("Send game") }
+                        }
+                        Text("DLC", style = MaterialTheme.typography.titleSmall)
+                        item.dlc.forEach { d ->
+                            TextButton(
+                                enabled = d.url.isNotBlank(),
+                                onClick = {
+                                    dlcItem = null
+                                    fetchItem(CatalogItem(d.name, "", "DLC", d.url, d.sha256))
+                                }
+                            ) { Text(d.name) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { dlcItem = null }) { Text("Close") } }
+            )
+        }
+
         if (showAdd) {
             AlertDialog(
                 onDismissRequest = { showAdd = false },
@@ -1027,14 +1098,14 @@ class MainActivity : ComponentActivity() {
                         OutlinedTextField(addUrl, { addUrl = it }, label = { Text("Direct link (https)") })
                         OutlinedTextField(addSha, { addSha = it }, label = { Text("SHA-256 (optional)") })
                         Row {
-                            types.take(2).forEach { t ->
+                            types.take(3).forEach { t ->
                                 TextButton(onClick = { addType = t }) {
                                     Text(if (addType == t) "[$t]" else t)
                                 }
                             }
                         }
                         Row {
-                            types.drop(2).forEach { t ->
+                                                        types.drop(3).forEach { t ->
                                 TextButton(onClick = { addType = t }) {
                                     Text(if (addType == t) "[$t]" else t)
                                 }
@@ -1062,7 +1133,7 @@ class MainActivity : ComponentActivity() {
         if (showImport) {
             AlertDialog(
                 onDismissRequest = { showImport = false },
-                title = { Text("Import catalog") },
+                title = { Text("Catalog source") },
                 text = {
                     OutlinedTextField(importUrl, { importUrl = it }, label = { Text("Link to catalog.json") })
                 },
