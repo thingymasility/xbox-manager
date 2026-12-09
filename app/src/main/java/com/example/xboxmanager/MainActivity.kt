@@ -66,7 +66,9 @@ Upload file - sends files from your phone to the folder you are viewing.
 
 Upload folder - sends a whole folder (for example DLC or a game folder), subfolders included.
 
-Convert ISO - converts an ISO from your phone to the Games on Demand (GOD) format and sends it to the folder you are viewing. You need free space on the phone about the size of the ISO. Turn on "All files access" when Android asks.
+Convert ISO - pick an ISO from your phone, then choose: convert it to GOD (Games on Demand), or extract it to a XEX folder (default.xex and the game files). You can send the result to the console folder you are viewing, or save it on your phone (Download/XboxManager). You need free space on the phone about the size of the game. Turn on "All files access" when Android asks.
+
+GOD → XEX - pick the folder that holds a GOD game (the one with the .data folder inside) and extract it to a normal game folder, sent to the console or saved on your phone.
 
 Extract - extracts a .zip, .7z or .rar file from your phone and sends the files to the folder you are viewing. RAR5 is not supported (use RAR4, 7z or zip).
 
@@ -105,7 +107,9 @@ Upload file - envia arquivos do celular para a pasta que você está vendo.
 
 Upload folder - envia uma pasta inteira (por exemplo DLC ou pasta de jogo), com as subpastas.
 
-Convert ISO - converte uma ISO do celular para o formato Games on Demand (GOD) e envia para a pasta que você está vendo. Você precisa de espaço livre no celular, mais ou menos o tamanho da ISO. Ative "Acesso a todos os arquivos" quando o Android pedir.
+Convert ISO - escolha uma ISO do celular e depois: converter para GOD (Games on Demand) ou extrair para uma pasta XEX (default.xex e os arquivos do jogo). Você pode enviar o resultado para a pasta do console que está vendo ou salvar no celular (Download/XboxManager). Você precisa de espaço livre no celular, mais ou menos o tamanho do jogo. Ative "Acesso a todos os arquivos" quando o Android pedir.
+
+GOD → XEX - escolha a pasta que contém um jogo GOD (a que tem a pasta .data dentro) e extraia para uma pasta de jogo normal, enviada ao console ou salva no celular.
 
 Extract - extrai um arquivo .zip, .7z ou .rar do celular e envia os arquivos para a pasta que você está vendo. RAR5 não é suportado (use RAR4, 7z ou zip).
 
@@ -174,6 +178,8 @@ class MainActivity : ComponentActivity() {
     private var query by mutableStateOf("")
     private var filterType by mutableStateOf("All")
     private var actionItem by mutableStateOf<CatalogItem?>(null)
+    private var pendingIso by mutableStateOf<File?>(null)
+    private var pendingGod by mutableStateOf<File?>(null)
     private var helpLang by mutableStateOf("en")
 
     private var doneBytes = 0L
@@ -672,28 +678,6 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun convertAndSend(iso: File) {
-        if (busy) return
-        busy = true
-        val target = path
-        thread {
-            val outDir = File(workRoot(), "god_tmp")
-            try {
-                outDir.deleteRecursively()
-                outDir.mkdirs()
-                if (!convertIso(iso, outDir)) return@thread
-                if (!sendToConsole(outDir, target, "Sending ${iso.name}")) return@thread
-                status = "Done! ${iso.name} sent to $target"
-            } catch (e: Exception) {
-                status = "Error: ${e.message}"
-            } finally {
-                outDir.deleteRecursively()
-                busy = false
-            }
-            load(target, keep = true)
-        }
-    }
-
     private fun unzip(zip: File, outDir: File) {
         val base = outDir.canonicalPath + File.separator
         java.util.zip.ZipInputStream(zip.inputStream()).use { zin ->
@@ -778,6 +762,117 @@ class MainActivity : ComponentActivity() {
                 busy = false
             }
             load(target, keep = true)
+        }
+    }
+
+    // ---------- ISO / GOD to XEX ----------
+
+    private fun safeName(s: String) =
+        s.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "game" }
+
+    private fun godTitle(dataDir: File): String {
+        val fallback = dataDir.name.removeSuffix(".data")
+        return try {
+            val hdr = File(dataDir.parentFile, fallback)
+            val b = ByteArray(0x1711)
+            java.io.RandomAccessFile(hdr, "r").use { it.readFully(b) }
+            val magic = String(b, 0, 4, Charsets.ISO_8859_1)
+            if (magic == "LIVE" || magic == "PIRS" || magic == "CON ") {
+                val t = decodeName(b, 0x1691, 0x80)
+                if (t.isNotBlank()) t else decodeName(b, 0x411, 0x80).ifBlank { fallback }
+            } else {
+                fallback
+            }
+        } catch (e: Exception) {
+            fallback
+        }
+    }
+
+    private fun runIsoJob(iso: File, xex: Boolean, toConsole: Boolean) {
+        if (busy) return
+        if (!toConsole && !hasAllFilesAccess()) {
+            askAllFilesAccess()
+            return
+        }
+        busy = true
+        val target = path
+        thread {
+            val work = File(workRoot(), "job_tmp")
+            try {
+                work.deleteRecursively()
+                work.mkdirs()
+                val name = safeName(iso.name.substringBeforeLast('.'))
+                val send = File(work, "send")
+                val out = when {
+                    toConsole && xex -> File(send, name)
+                    toConsole -> send
+                    xex -> File(ROOT, "Download/XboxManager/XEX/$name")
+                    else -> File(ROOT, "Download/XboxManager/GOD/$name")
+                }
+                out.deleteRecursively()
+                out.mkdirs()
+                if (xex) {
+                    XdvdfsExtractor(IsoImage(iso), iso.length()) { status = it }.run(out)
+                } else if (!convertIso(iso, out)) {
+                    return@thread
+                }
+                if (toConsole) {
+                    if (!sendToConsole(send, target, "Sending $name")) return@thread
+                    status = "Done! $name sent to $target"
+                } else {
+                    status = "Saved to phone:\n${out.absolutePath}"
+                }
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                work.deleteRecursively()
+                busy = false
+            }
+            if (toConsole) load(target, keep = true)
+        }
+    }
+
+    private fun runGodJob(dir: File, toConsole: Boolean) {
+        if (busy) return
+        if (!toConsole && !hasAllFilesAccess()) {
+            askAllFilesAccess()
+            return
+        }
+        val dataDir = dir.walkTopDown().firstOrNull {
+            it.isDirectory && it.name.endsWith(".data") && File(it, "Data0000").exists()
+        }
+        if (dataDir == null) {
+            status = "No GOD data found in ${dir.name}"
+            return
+        }
+        busy = true
+        val target = path
+        thread {
+            val work = File(workRoot(), "job_tmp")
+            try {
+                work.deleteRecursively()
+                work.mkdirs()
+                val name = safeName(godTitle(dataDir))
+                val total = dataDir.listFiles().orEmpty().sumOf { it.length() }
+                val send = File(work, "send")
+                val out = if (toConsole) File(send, name)
+                else File(ROOT, "Download/XboxManager/XEX/$name")
+                out.deleteRecursively()
+                out.mkdirs()
+                XdvdfsExtractor(GodImage(dataDir), total) { status = it }.run(out)
+                if (toConsole) {
+                    if (!sendToConsole(send, target, "Sending $name")) return@thread
+                    status = "Done! $name sent to $target"
+                } else {
+                    status = "Saved to phone:\n${out.absolutePath}"
+                }
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            } finally {
+                work.deleteRecursively()
+                busy = false
+            }
+            if (toConsole) load(target, keep = true)
         }
     }
 
@@ -911,6 +1006,7 @@ class MainActivity : ComponentActivity() {
                 when (pickMode) {
                     "iso" -> "Choose an ISO"
                     "archive" -> "Choose an archive (.zip, .7z, .rar)"
+                    "god" -> "Choose the GOD folder (the one with the .data folder inside)"
                     else -> "Choose a folder to upload"
                 },
                 style = MaterialTheme.typography.titleMedium
@@ -931,6 +1027,13 @@ class MainActivity : ComponentActivity() {
                         sendFolder(d)
                     }
                 }
+                if (pickMode == "god" && localDir.absolutePath != ROOT) {
+                    Btn("Use this folder") {
+                        val d = localDir
+                        pickMode = ""
+                        pendingGod = d
+                    }
+                }
             }
             LazyColumn {
                 items(localEntries) { f ->
@@ -944,7 +1047,7 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     val mode = pickMode
                                     pickMode = ""
-                                    if (mode == "iso") convertAndSend(f) else extractAndSend(f)
+                                    if (mode == "iso") pendingIso = f else extractAndSend(f)
                                 }
                             }
                             .padding(vertical = 10.dp)
@@ -983,12 +1086,13 @@ class MainActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Btn("Convert ISO", !busy && connected) { startPicking("iso") }
+                Btn("Convert ISO", !busy) { startPicking("iso") }
                 Btn("Extract", !busy && connected) { startPicking("archive") }
                 Btn("Names", !busy && connected) { resolveNames() }
             }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Btn("GOD → XEX", !busy) { startPicking("god") }
                 Btn("New", !busy && connected) { showNew = true }
                 Btn("Search", !busy && connected) { showSearch = true }
             }
@@ -1201,6 +1305,56 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = { cancelSearch = true; showSearch = false }) { Text("Close") }
                 }
+            )
+        }
+
+        pendingIso?.let { iso ->
+            AlertDialog(
+                onDismissRequest = { pendingIso = null },
+                title = { Text(iso.name) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text("Convert to GOD", style = MaterialTheme.typography.titleSmall)
+                        TextButton(
+                            enabled = connected && !busy,
+                            onClick = { pendingIso = null; runIsoJob(iso, false, true) }
+                        ) { Text(if (connected) "Send to console ($path)" else "Send to console (connect first)") }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { pendingIso = null; runIsoJob(iso, false, false) }
+                        ) { Text("Save to phone") }
+                        Text("Extract to XEX folder", style = MaterialTheme.typography.titleSmall)
+                        TextButton(
+                            enabled = connected && !busy,
+                            onClick = { pendingIso = null; runIsoJob(iso, true, true) }
+                        ) { Text(if (connected) "Send to console ($path)" else "Send to console (connect first)") }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { pendingIso = null; runIsoJob(iso, true, false) }
+                        ) { Text("Save to phone") }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { pendingIso = null }) { Text("Cancel") } }
+            )
+        }
+
+        pendingGod?.let { dir ->
+            AlertDialog(
+                onDismissRequest = { pendingGod = null },
+                title = { Text("GOD to XEX: ${dir.name}") },
+                text = {
+                    Column {
+                        TextButton(
+                            enabled = connected && !busy,
+                            onClick = { pendingGod = null; runGodJob(dir, true) }
+                        ) { Text(if (connected) "Send to console ($path)" else "Send to console (connect first)") }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { pendingGod = null; runGodJob(dir, false) }
+                        ) { Text("Save to phone") }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { pendingGod = null }) { Text("Cancel") } }
             )
         }
 
